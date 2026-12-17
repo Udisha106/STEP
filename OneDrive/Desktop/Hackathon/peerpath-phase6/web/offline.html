@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeerPath Offline</title>
+  <style>
+    body{font-family:system-ui,sans-serif;font-size:1.25rem;max-width:36rem;margin:auto;padding:1rem;background:#fff;color:#111}
+    button,input,select{font:inherit;width:100%;box-sizing:border-box;padding:1rem;margin-top:.75rem}
+    button{font-size:1.5rem;padding:1.25rem}.row{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+    #read{background:#0b3d91;color:#fff;border:0;padding:2.5rem 1rem}
+    fieldset{margin-top:1rem}:focus-visible{outline:4px solid #e65100}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>PeerPath Offline</h1>
+    <p id="status" role="status" aria-live="polite">Loading.</p>
+    <div class="row" role="group" aria-label="Language">
+      <button data-lang="en">English</button><button data-lang="hi">हिन्दी</button>
+      <button data-lang="ta">தமிழ்</button><button data-lang="te">తెలుగు</button>
+    </div>
+    <label for="q">Search the chapter (type)</label>
+    <input id="q" type="search"><button id="find" type="button">Search</button>
+    <h2 id="title" tabindex="-1"></h2>
+    <p id="text"></p>
+    <button id="read" type="button">Read aloud</button>
+    <div class="row"><button id="prev" type="button">Previous</button><button id="next" type="button">Next</button></div>
+    <button id="stop" type="button">Stop reading</button>
+    <h3>From the textbook</h3><p id="source" lang="en"></p>
+    <form id="quiz"><h3>Quick check</h3><fieldset><legend id="question"></legend><div id="options"></div></fieldset>
+      <button type="submit">Check answer</button></form>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let cards = [], at = 0, lang = "en";
+    const words = (t) => (t.toLowerCase().match(/\p{L}+/gu) || []).filter((w) => w.length > 2);
+
+    function say(text) {
+      speechSynthesis.cancel();
+      const voice = new SpeechSynthesisUtterance(text);
+      voice.lang = lang + "-IN";
+      speechSynthesis.speak(voice);
+    }
+
+    function show(index, speak) {
+      at = (index + cards.length) % cards.length;
+      const c = cards[at];
+      $("title").textContent = `${c.title} (${at + 1} of ${cards.length})`;
+      $("text").textContent = c.simple[lang];
+      $("text").lang = lang;
+      $("source").textContent = c.source;
+      $("question").textContent = c.quiz.question[lang];
+      $("question").lang = lang;
+      $("options").replaceChildren(...c.quiz.options[lang].map((option, i) => {
+        const label = document.createElement("label"), radio = document.createElement("input");
+        radio.type = "radio"; radio.name = "o"; radio.value = i; radio.required = true;
+        radio.style.width = "auto";
+        label.append(radio, " " + option);
+        label.style.display = "block";
+        return label;
+      }));
+      $("title").focus();
+      if (speak) say(c.simple[lang]);
+    }
+
+    function find() {
+      const asked = new Set(words($("q").value));
+      let best = -1, score = 0;
+      cards.forEach((c, i) => {
+        const have = new Set(words(`${c.keywords.join(" ")} ${c.title} ${c.simple[lang]} ${c.source}`));
+        const hits = [...asked].filter((w) => have.has(w)).length;
+        if (hits > score) { score = hits; best = i; }
+      });
+      if (best < 0) { $("status").textContent = "Not found in this chapter."; return say("Not found in this chapter."); }
+      $("status").textContent = "Found.";
+      show(best, true);
+    }
+
+    document.querySelectorAll("[data-lang]").forEach((b) => b.onclick = () => { lang = b.dataset.lang; show(at, true); });
+    $("read").onclick = () => say(cards[at].simple[lang]);
+    $("next").onclick = () => show(at + 1, true);
+    $("prev").onclick = () => show(at - 1, true);
+    $("stop").onclick = () => speechSynthesis.cancel();
+    $("find").onclick = find;
+    $("q").onkeydown = (e) => { if (e.key === "Enter") find(); };
+    $("quiz").onsubmit = (e) => {
+      e.preventDefault();
+      const c = cards[at].quiz, picked = Number(new FormData($("quiz")).get("o"));
+      const message = picked === c.answer ? "Correct." : "Not quite. The answer is: " + c.options[lang][c.answer];
+      $("status").textContent = message;
+      say(message);
+    };
+
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    fetch("/bundle/bundle.json").then((r) => r.json()).then((data) => {
+      cards = data.cards;
+      $("status").textContent = `Ready. ${cards.length} cards saved on this phone.`;
+      show(0, false);
+    }).catch(() => { $("status").textContent = "No bundle yet. Open this page once with internet."; });
+  </script>
+</body>
+</html>

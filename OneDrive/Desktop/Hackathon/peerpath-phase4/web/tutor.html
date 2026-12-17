@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeerPath Tutor mode</title>
+  <style>body{font-family:system-ui,sans-serif;font-size:1.25rem;max-width:36rem;margin:auto;padding:1rem;background:#fff;color:#111}label{display:block;margin-top:1rem}input[type=text],textarea,select,button{font:inherit;width:100%;box-sizing:border-box;padding:.75rem}button{margin-top:1rem;padding:1.25rem}fieldset{margin-top:1rem}:focus-visible{outline:4px solid #e65100}</style>
+</head>
+<body>
+  <main>
+    <a href="index.html">Back</a>
+    <h1>Tutor mode</h1>
+    <form id="lesson">
+      <label>Your learner code (not your name) <input type="text" id="learner" required maxlength="30" placeholder="s01"></label>
+      <label>Language <select id="language">
+        <option value="en">English</option><option value="hi">हिन्दी</option>
+        <option value="ta">தமிழ்</option><option value="te">తెలుగు</option></select></label>
+      <label>Topic <input type="text" id="topic" required minlength="2" placeholder="photosynthesis"></label>
+      <label>What do you already know about it? <textarea id="known" rows="3"></textarea></label>
+      <button type="button" id="mic">Speak your answer</button>
+      <button type="submit">Teach me</button>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="result" hidden>
+      <h2 id="heading" tabindex="-1">Explanation</h2>
+      <p id="explanation"></p>
+      <button type="button" id="read">Read aloud</button>
+      <button type="button" id="stop">Stop reading</button>
+      <h3>From the textbook</h3><ul id="lines"></ul>
+      <form id="quiz"><h2>Quick check</h2><div id="questions"></div><button type="submit">Check my answers</button></form>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let lesson = null, lang = "en";
+
+    function say(text) {
+      speechSynthesis.cancel();
+      const voice = new SpeechSynthesisUtterance(text);
+      voice.lang = lang + "-IN";
+      speechSynthesis.speak(voice);
+    }
+
+    function make(tag, text) {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      return element;
+    }
+
+    async function send(url, body) {
+      const reply = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await reply.json().catch(() => ({}));
+      if (!reply.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong.");
+      return data;
+    }
+
+    $("mic").onclick = () => {
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Recognition) return $("status").textContent = "Voice input needs Chrome. Please type.";
+      speechSynthesis.cancel();
+      const listener = new Recognition();
+      listener.lang = $("language").value + "-IN";
+      listener.onresult = (event) => { $("known").value = event.results[0][0].transcript; $("status").textContent = "I heard: " + $("known").value; };
+      listener.onerror = () => $("status").textContent = "I did not hear that. Please try again.";
+      $("status").textContent = "Listening.";
+      listener.start();
+    };
+
+    $("lesson").onsubmit = async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      button.disabled = true;
+      $("result").hidden = true;
+      $("status").textContent = "Preparing your lesson. Please wait.";
+      try {
+        lang = $("language").value;
+        lesson = await send("/api/tutor/start", { learner: $("learner").value, topic: $("topic").value, known: $("known").value, language: lang });
+        $("explanation").textContent = lesson.explanation;
+        $("explanation").lang = lang;
+        $("lines").replaceChildren(...lesson.source_lines.map((line) => make("li", line)));
+        $("questions").replaceChildren(...lesson.quiz.map((q, i) => {
+          const box = document.createElement("fieldset");
+          box.lang = lang;
+          box.append(make("legend", q.question), ...q.options.map((option, j) => {
+            const label = make("label", " " + option), radio = document.createElement("input");
+            radio.type = "radio"; radio.name = "q" + i; radio.value = j; radio.required = true;
+            label.prepend(radio);
+            return label;
+          }), make("p", ""));
+          return box;
+        }));
+        $("quiz").hidden = !lesson.quiz.length;
+        $("result").hidden = false;
+        $("status").textContent = "Lesson ready.";
+        $("heading").focus();
+      } catch (error) {
+        $("status").textContent = error.message;
+      }
+      button.disabled = false;
+    };
+
+    $("read").onclick = () => say([lesson.explanation, ...lesson.quiz.map((q) =>
+      q.question + " " + q.options.map((o, i) => (i + 1) + ". " + o).join(". "))].join(" "));
+    $("stop").onclick = () => speechSynthesis.cancel();
+
+    $("quiz").onsubmit = async (event) => {
+      event.preventDefault();
+      const form = new FormData($("quiz"));
+      try {
+        const data = await send("/api/tutor/quiz", { session_id: lesson.session_id, answers: lesson.quiz.map((_, i) => Number(form.get("q" + i))) });
+        data.results.forEach((r, i) => {
+          $("questions").children[i].querySelector("p").textContent = r.correct ? "✔ Correct" : "✘ Correct answer: " + r.right_answer;
+        });
+        $("quiz").querySelector("button").disabled = false;
+        $("status").textContent = `You scored ${data.score} out of ${data.total}.`;
+        say($("status").textContent);
+      } catch (error) {
+        $("status").textContent = error.message;
+      }
+    };
+  </script>
+</body>
+</html>

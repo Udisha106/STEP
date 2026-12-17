@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeerPath</title>
+  <style>
+    body { font-family: system-ui, sans-serif; font-size: 1.25rem; max-width: 36rem; margin: auto; padding: 1rem; background: #fff; color: #111; }
+    label { display: block; margin-top: 1rem; }
+    textarea, select, input, button { font: inherit; box-sizing: border-box; padding: .75rem; }
+    textarea, select, input[type=file], button { width: 100%; }
+    button { margin-top: 1rem; font-size: 1.5rem; padding: 1.25rem; }
+    #mic { background: #0b3d91; color: #fff; border: 0; padding: 3rem 1rem; }
+    :focus-visible { outline: 4px solid #e65100; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>PeerPath</h1>
+    <nav><a href="tutor.html">Tutor mode</a> | <a href="report.html">Teacher report</a></nav>
+    <button id="mic" type="button">Speak (or press Alt and S)</button>
+    <p>Ask a question, or say: next, repeat, simpler, stop.</p>
+    <p id="status" role="status" aria-live="polite"></p>
+    <form id="form">
+      <label for="language">Language</label>
+      <select id="language" name="language">
+        <option value="en">English</option><option value="hi">हिन्दी</option>
+        <option value="ta">தமிழ்</option><option value="te">తెలుగు</option>
+      </select>
+      <label for="image">Photo of a textbook page</label>
+      <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" capture="environment">
+      <label for="text">Or type your question</label>
+      <textarea id="text" name="text" rows="2"></textarea>
+      <label><input id="auto" type="checkbox" checked> Read answers aloud (turn off if you use a screen reader)</label>
+      <button type="submit">Explain</button>
+    </form>
+    <h2 id="heading" tabindex="-1">Answer</h2>
+    <p id="answer"></p>
+    <button id="next" type="button">Read next part</button>
+    <button id="repeat" type="button">Repeat</button>
+    <button id="simpler" type="button">Explain simpler</button>
+    <button id="stop" type="button">Stop reading</button>
+    <section id="sources" hidden><h2>From the textbook</h2><ul id="lines"></ul></section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const COMMANDS = {
+      next: ["next", "read next", "next paragraph", "read next paragraph", "अगला", "आगे", "आगे पढ़ो"],
+      repeat: ["repeat", "again", "say again", "दोबारा", "फिर से"],
+      simpler: ["simpler", "explain simpler", "आसान", "आसान करो", "सरल"],
+      stop: ["stop", "stop reading", "रुको", "बंद करो"],
+    };
+    let parts = [], part = 0, lang = "en-IN", last = null, busy = false;
+
+    function beep(pitch) {
+      const audio = beep.context ||= new AudioContext();
+      const tone = audio.createOscillator(), volume = audio.createGain();
+      tone.frequency.value = pitch;
+      volume.gain.value = 0.1;
+      tone.connect(volume).connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.15);
+    }
+
+    function say(text, voiceLang = lang) {
+      speechSynthesis.cancel();
+      const voice = new SpeechSynthesisUtterance(text);
+      voice.lang = voiceLang;
+      speechSynthesis.speak(voice);
+    }
+
+    function tell(message) {
+      $("status").textContent = message;
+      if ($("auto").checked) say(message, "en-IN");
+    }
+
+    function readPart(index) {
+      if (!parts.length) return tell("Ask a question first.");
+      if (index >= parts.length) return tell("That was the last part.");
+      part = index;
+      say(parts[part]);
+    }
+
+    async function ask(body) {
+      if (busy) return;
+      busy = true;
+      speechSynthesis.cancel();
+      $("status").textContent = "Working. Please wait.";
+      beep(440);
+      try {
+        const reply = await fetch("/api/explain", { method: "POST", body });
+        const data = await reply.json().catch(() => ({ detail: "The server had an error. Check the terminal." }));
+        if (!reply.ok) throw new Error(data.detail);
+        last = body;
+        const code = body.get("language");
+        lang = code + "-IN";
+        const sentences = data.answer.split(/(?<=[.?!।])\s+/);
+        parts = [];
+        for (let i = 0; i < sentences.length; i += 2) parts.push(sentences.slice(i, i + 2).join(" "));
+        part = 0;
+        $("answer").lang = code;
+        $("answer").textContent = data.answer;
+        $("lines").replaceChildren(...data.source_lines.map((line) => {
+          const item = document.createElement("li");
+          item.textContent = line;
+          return item;
+        }));
+        $("sources").hidden = !data.source_lines.length;
+        $("status").textContent = parts.length > 1 ? "Answer ready. Say next for more." : "Answer ready.";
+        beep(880);
+        if ($("auto").checked) readPart(0); else $("heading").focus();
+      } catch (error) {
+        beep(220);
+        tell(error.message || "Something went wrong.");
+      }
+      busy = false;
+    }
+
+    function simpler() {
+      if (!last) return tell("Ask a question first.");
+      last.set("level", "simpler");
+      ask(last);
+    }
+
+    function fromForm() {
+      const body = new FormData($("form"));
+      if (!$("image").files.length) body.delete("image");
+      return body;
+    }
+
+    function run(heard) {
+      const phrase = heard.toLowerCase().replace(/[.?!।,]/g, "").trim();
+      const command = Object.keys(COMMANDS).find((name) => COMMANDS[name].includes(phrase));
+      if (command === "next") return readPart(part + 1);
+      if (command === "repeat") return readPart(part);
+      if (command === "simpler") return simpler();
+      if (command === "stop") return speechSynthesis.cancel();
+      $("text").value = heard;
+      ask(fromForm());
+    }
+
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let listening = null;
+    function listen() {
+      if (!Recognition) return tell("Voice input does not work in this browser. Use Chrome, or type.");
+      if (listening) return listening.stop();
+      speechSynthesis.cancel();
+      listening = new Recognition();
+      listening.lang = $("language").value + "-IN";
+      listening.onresult = (event) => run(event.results[0][0].transcript);
+      listening.onerror = (event) => tell(event.error === "not-allowed"
+        ? "Please allow the microphone." : "I did not hear that. Please try again.");
+      listening.onend = () => { listening = null; };
+      beep(660);
+      $("status").textContent = "Listening.";
+      listening.start();
+    }
+
+    $("mic").onclick = listen;
+    $("next").onclick = () => readPart(part + 1);
+    $("repeat").onclick = () => readPart(part);
+    $("simpler").onclick = simpler;
+    $("stop").onclick = () => speechSynthesis.cancel();
+    $("form").onsubmit = (event) => { event.preventDefault(); ask(fromForm()); };
+    $("image").onchange = () => { if ($("image").files.length) { $("text").value = ""; ask(fromForm()); } };
+    document.addEventListener("keydown", (event) => {
+      if (event.altKey && event.code === "KeyS") { event.preventDefault(); listen(); }
+    });
+  </script>
+</body>
+</html>

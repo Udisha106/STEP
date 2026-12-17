@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeerPath</title>
+  <style>
+    body { font-family: system-ui, sans-serif; font-size: 1.25rem; max-width: 36rem; margin: auto; padding: 1rem; }
+    label { display: block; margin-top: 1rem; }
+    textarea, select, input, button { font: inherit; width: 100%; box-sizing: border-box; padding: .75rem; }
+    button { margin-top: 1rem; font-size: 1.5rem; padding: 1.25rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>PeerPath</h1>
+    <form id="form">
+      <label for="text">Your question</label>
+      <textarea id="text" name="text" rows="3"></textarea>
+      <label for="image">Or a photo of a textbook page</label>
+      <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" capture="environment">
+      <label for="language">Answer language</label>
+      <select id="language" name="language">
+        <option value="en">English</option><option value="hi">हिन्दी</option>
+        <option value="ta">தமிழ்</option><option value="te">తెలుగు</option>
+      </select>
+      <label for="level">Level</label>
+      <select id="level" name="level"><option value="normal">Normal</option><option value="simpler">Simpler</option></select>
+      <button type="submit">Explain</button>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="answer" tabindex="-1"></p>
+    <button id="speak" type="button" hidden>Read aloud</button>
+    <button id="stop" type="button" hidden>Stop reading</button>
+    <section id="sources" hidden><h2>From the textbook</h2><ul id="lines"></ul></section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let spoken = { text: "", lang: "en-IN" };
+
+    function speak() {
+      speechSynthesis.cancel();
+      const voice = new SpeechSynthesisUtterance(spoken.text);
+      voice.lang = spoken.lang;
+      speechSynthesis.speak(voice);
+    }
+    $("speak").onclick = speak;
+    $("stop").onclick = () => speechSynthesis.cancel();
+
+    $("form").onsubmit = async (event) => {
+      event.preventDefault();
+      speechSynthesis.cancel();
+      const button = event.submitter;
+      button.disabled = true;
+      $("status").textContent = "Working. Please wait.";
+      $("answer").textContent = "";
+      $("sources").hidden = $("speak").hidden = $("stop").hidden = true;
+      try {
+        const body = new FormData($("form"));
+        if (!$("image").files.length) body.delete("image");
+        const reply = await fetch("/api/explain", { method: "POST", body });
+        const data = await reply.json();
+        if (!reply.ok) throw new Error(data.detail);
+        const lang = $("language").value;
+        spoken = { text: data.answer, lang: lang + "-IN" };
+        $("answer").lang = lang;
+        $("answer").textContent = data.answer;
+        $("lines").replaceChildren(...data.source_lines.map((line) => {
+          const item = document.createElement("li");
+          item.lang = "en";
+          item.textContent = line;
+          return item;
+        }));
+        $("sources").hidden = !data.source_lines.length;
+        $("speak").hidden = $("stop").hidden = false;
+        $("status").textContent = data.terms_missing.length
+          ? "Answer ready. Check these terms: " + data.terms_missing.join(", ")
+          : "Answer ready.";
+        $("answer").focus();
+      } catch (error) {
+        $("status").textContent = error.message || "Something went wrong.";
+      }
+      button.disabled = false;
+    };
+  </script>
+</body>
+</html>
